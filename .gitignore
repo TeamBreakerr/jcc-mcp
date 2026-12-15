@@ -1,0 +1,11 @@
+node_modules/
+.work/
+.env*
+*.log
+.DS_Store
+.npmrc
+*.pem
+*.key
+cookies*.json
+jgame_cookie.json
+*.bundle
