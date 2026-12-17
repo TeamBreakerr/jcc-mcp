@@ -9,3 +9,8 @@ node_modules/
 cookies*.json
 jgame_cookie.json
 *.bundle
+friends.json
+friends.json.*
+profile.json
+mlol-session.json*
+secrets/

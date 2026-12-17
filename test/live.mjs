@@ -2,10 +2,12 @@ import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import assert from 'node:assert/strict';
 const c = new Client({name:'smoke',version:'1'});
-await c.connect(new StdioClientTransport({command:process.execPath,args:['server.mjs'], env:{}}));
+await c.connect(new StdioClientTransport({command:process.execPath,args:['server.mjs'], env:{
+  JCC_ZM_SESSION:'/nonexistent/jcc-session.json',JCC_PROFILE:'/nonexistent/profile.json',JCC_FRIENDS:'/nonexistent/friends.json'
+}}));
 try {
   const {tools}=await c.listTools();
-  assert.equal(tools.length,7);
+  assert.equal(tools.length,11);
   async function query(name,args={}) {
     const r=await c.callTool({name:'jcc_'+name,arguments:args});
     if(r.isError) throw Error(name+': '+r.content[0].text);
@@ -25,5 +27,7 @@ try {
   await query('review',{matches:[{season:'测试',mode:'排位',rank:3}]});
   const r=await c.callTool({name:'jcc_player',arguments:{appId:'000000000'}});
   assert.ok(r.isError && r.content[0].text.includes('未启用'));
-  console.log('7 tools OK, no player data requested');
+  assert.equal((await query('friends')).count,0);
+  assert.equal((await query('leaderboard',{includeSelf:false})).selfRank,null);
+  console.log(tools.length+' tools OK, no player data requested');
 } finally {await c.close()}

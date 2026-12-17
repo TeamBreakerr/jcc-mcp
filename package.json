@@ -5,8 +5,15 @@
   "private": true,
   "scripts": {
     "start": "node server.mjs",
+    "friends": "node query.mjs friends",
+    "leaderboard": "node query.mjs leaderboard",
+    "roster": "node roster.mjs",
+    "snapshot": "node snapshot.mjs",
     "test": "node --test test/*.test.mjs",
-    "smoke": "node test/live.mjs"
+    "smoke": "node test/live.mjs",
+    "login": "node login.mjs",
+    "deploy:astrbot": "sh scripts/deploy-astrbot.sh",
+    "fightlab-map": "node scripts/fightlab-map.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -14,5 +21,8 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.6.7"
+  },
+  "optionalDependencies": {
+    "playwright-core": "^1.66.0"
   }
 }

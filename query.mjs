@@ -6,7 +6,10 @@ const [command, params = '{}'] = process.argv.slice(2);
 const client = new Client({name:'jcc-query',version:'1.0.0'});
 try {
   const entry = fileURLToPath(new URL('./server.mjs', import.meta.url));
-  const env = command==='player' && process.env.JCC_ZM_COOKIE ? {JCC_ZM_COOKIE:process.env.JCC_ZM_COOKIE} : {};
+  const keys = ['player','battle','simulate','leaderboard'].includes(command) ? ['JCC_ZM_COOKIE','JCC_ZM_SESSION','JCC_PROFILE'] : [];
+  if (!command || ['friends','help'].includes(command)) keys.push('JCC_PROFILE');
+  if (['leaderboard','friends'].includes(command)) keys.push('JCC_FRIENDS');
+  const env = Object.fromEntries(keys.filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
   await client.connect(new StdioClientTransport({command:process.execPath,args:[entry],env}));
   const {tools}=await client.listTools();
   if (!command || command==='help') {
@@ -16,7 +19,8 @@ try {
     if (!tool) throw Error('未知命令，请运行 help');
     let args;
     try { args=JSON.parse(params); } catch { throw Error('参数须为 JSON 对象'); }
-    const result = await client.callTool({name:tool.name,arguments:args});
+    const options = command==='leaderboard' ? {timeout:300000} : undefined;
+    const result = await client.callTool({name:tool.name,arguments:args},undefined,options);
     if (result.isError) throw Error(result.content[0].text);
     console.log(JSON.stringify(JSON.parse(result.content[0].text),null,2));
   }

@@ -44,6 +44,18 @@ async function catalog(v, kind) {
   return result;
 }
 
+// 当前赛季的原始资料：hero、equipment、augment、job、race。
+export async function catalogData(kind) {
+  const v = await version();
+  return {version: v.version, season: v.name, data: Object.values((await catalog(v, kind)).data)};
+}
+
+// Current-season item names keyed by the numeric item ID that battle records use.
+export async function equipmentNames() {
+  const file = await catalog(await version(), 'equipment');
+  return Object.fromEntries(Object.values(file.data).map(e => [String(e.id), e.name]));
+}
+
 export async function lookup({ kind, keyword = '', limit = 10, offset = 0 }) {
   const v = await version();
   const file = await catalog(v, kind);

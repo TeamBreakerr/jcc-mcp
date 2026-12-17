@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {selectUser,player,summarize} from '../player.mjs';
+import {selectUser,rankRoles,player,summarize,freshSession,sessionCookie,defaultAppId} from '../player.mjs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {current,parseMeta} from '../public.mjs';
 
 test('only the configured mode and season may be selected',()=>{
@@ -22,9 +25,9 @@ test('no credential, no network',async()=>{
   await assert.rejects(player({appId:'00123'},'',()=>assert.fail()),/未启用/);
 });
 test('no visible game card stops the query',async()=>{
-  const replies=[{userList:[{userId:'B',appNum:'00123'}]},{}];
+  const replies=[{userList:[{userId:'B',userAppNum:'00123'}]},{}];
   let calls=0;
-  await assert.rejects(player({appId:'00123'},'fixture',async()=>Response.json({data:replies[calls++]})),/未返回可见数据/);
+  await assert.rejects(player({appId:'00123'},'fixture',async()=>Response.json({result:0,data:replies[calls++]})),/未返回可见数据/);
   assert.equal(calls,2);
 });
 test('private lookup returns only selected fields, not session, UUID or scene',async()=>{
@@ -35,8 +38,8 @@ test('private lookup returns only selected fields, not session, UUID or scene',a
     assert.equal(new URL(url).origin,'https://mlol.qt.qq.com');
     assert.equal(options.redirect,'error');
     assert.equal(options.headers.cookie,'private-cookie');
-    return Response.json({data:replies.shift()});
-  });
+    return Response.json({result:0,data:replies.shift()});
+  },async()=>({}));
   assert.equal(out.returned,1);
   assert.equal(out.summary[0].firstPct,100);
   assert.doesNotMatch(JSON.stringify(out),/private-/);
@@ -46,4 +49,168 @@ test('reviews separate modes, skip invalid ranks and deduplicate duplicate units
   const [a,b]=summarize([row,{...row,rank:8},{...row,rank:null},{...row,mode:'匹配'}]);
   assert.equal(a.played,2);assert.equal(a.average,4.5);assert.equal(a.top4Pct,50);
   assert.equal(a.frequentUnits[0].games,2);assert.equal(b.played,1);
+});
+test('expired or hidden sessions report the reason instead of empty results',async()=>{
+  await assert.rejects(player({appId:'00123'},'c',async()=>Response.json({result:1001,msg:'登录态失效'})),/重新扫码/);
+  await assert.rejects(player({appId:'00123'},'c',async()=>Response.json({result:100,msg:'对方已隐藏'})),/对方已隐藏/);
+});
+test('session renews only lapsed tickets and keeps the file private',async()=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'jcc-'));
+  const file=path.join(dir,'s.json');
+  const t0=Date.parse('2026-12-16T00:00:00Z');
+  const s={openid:'o',access_token:'a',ct:'ct0',wt:'wt0',uin:'1',user_id:'u',refresh_ct_span:604800,refresh_wt_span:1800,logged_in_at:new Date(t0).toISOString()};
+  await fs.writeFile(file,JSON.stringify(s));
+  assert.equal((await freshSession(file,()=>assert.fail(),t0+60000)).wt,'wt0');
+  const routes=[];
+  const fresh=await freshSession(file,async(url,o)=>{
+    routes.push(new URL(url).pathname);
+    assert.match(o.headers.cookie,/tid=wt0;/);
+    return Response.json({result:0,data:{wt:'wt1',refresh_wt_span:1800}});
+  },t0+1500000);
+  assert.deepEqual(routes,['/go/auth/get_web_ticket']);
+  assert.equal(fresh.wt,'wt1');
+  assert.equal(JSON.parse(await fs.readFile(file,'utf8')).wt,'wt1');
+  assert.equal((await fs.stat(file)).mode & 0o777,0o600);
+  await assert.rejects(freshSession(file,async()=>Response.json({result:1001}),t0+8*86400000),/重新扫码/);
+  assert.equal(await freshSession(path.join(dir,'missing.json'),()=>assert.fail()),null);
+  assert.match(sessionCookie(fresh),/^clientType=9; uin=o1; appid=100543809; acctype=qc; openid=o; access_token=a; userId=u; accountType=5; tid=wt1;$/);
+  assert.equal(
+    sessionCookie({channel:'wx',appid:'wx5a4a8ac0fd48303a',openid:'wxo',access_token:'',user_id:'u2',wt:'wt2',account_type:5}),
+    'clientType=9; appid=wx5a4a8ac0fd48303a; acctype=wx; openid=wxo; access_token=wt2; userId=u2; accountType=5; tid=wt2;'
+  );
+  const wxFile=path.join(dir,'wx.json');
+  const wxBase={channel:'wx',appid:'wx5a4a8ac0fd48303a',acctype:'wx',account_type:5,openid:'wxo',access_token:'at0',
+    ct:'ct0',wt:'wt0',user_id:'u2',refresh_ct_span:604800,refresh_wt_span:1800,refresh_at_span:3600,
+    logged_in_at:new Date(t0).toISOString(),ct_at:t0,wt_at:t0,at_at:t0};
+  await fs.writeFile(wxFile,JSON.stringify(wxBase));
+  const wxRoutes=[];
+  const wxFresh=await freshSession(wxFile,async(url,o)=>{
+    const p=new URL(url).pathname;
+    wxRoutes.push(p);
+    if(p==='/go/auth/get_web_ticket') return Response.json({result:0,data:{wt:'wt1',refresh_wt_span:1800}});
+    if(p==='/go/auth/refresh_third_token') {
+      assert.match(o.headers.cookie,/tid=wt1;/);
+      assert.deepEqual(JSON.parse(o.body),{type:'wx',uuid:'u2',openid:'wxo'});
+      return Response.json({result:0,data:{access_token:'at1',time_interval:3600}});
+    }
+    assert.fail('unexpected '+p);
+  },t0+3000000);
+  assert.deepEqual(wxRoutes,['/go/auth/get_web_ticket','/go/auth/refresh_third_token']);
+  assert.equal(wxFresh.wt,'wt1');
+  assert.equal(wxFresh.access_token,'at1');
+});
+test('battle pages follow the server cursor, stop at the limit and translate items',async()=>{
+  const battle=(rank,id)=>({set_name:'赛季',game_match_type_name:'标准排位',end_time:1797274834,
+    specific_user_battle:{ranking:rank,lp_delta:'+44',piece_list:[{hero_name:'洛克',star_num:3,equip_list:[{equip_id:id}]}]}});
+  const replies=[{userList:[{userId:'u',userAppNum:'0918'}]},{jgCard:{intent:'qtpage://x?scene=s1'}},{nickname:'n'},
+    {battle_list:[battle(1,2016),battle(3,9999)],next_baton:'b1'},{battle_list:[battle(8,2016),battle(2,2016)],next_baton:'b2'}];
+  const bodies=[];
+  const out=await player({appId:'0918',limit:3},'c',async(url,o)=>{
+    if(o.body) bodies.push(JSON.parse(o.body));
+    return Response.json({result:0,data:replies.shift()});
+  },async()=>({2016:'班克斯的魔法帽'}));
+  assert.equal(replies.length,0);
+  assert.equal(bodies.at(-1).baton,'b1');
+  assert.equal(bodies.at(-2).baton,undefined);
+  assert.equal(out.returned,3);
+  assert.deepEqual(out.rows.map(r=>r.rank),[1,3,8]);
+  assert.deepEqual(out.rows[0].units[0].items,['班克斯的魔法帽']);
+  assert.deepEqual(out.rows[1].units[0].items,['装备9999']);
+  assert.equal(out.rows[0].lpDelta,'+44');
+  assert.match(out.rows[0].start,/^2026\/12\/15 03:00:34$/);
+});
+test('hidden battle lists are reported, not counted as empty',async()=>{
+  const replies=[{userList:[{userId:'u',userAppNum:'1'}]},{jgCard:{intent:'qtpage://x?scene=s'}},{},{is_hide_battle:1,battle_list:[]}];
+  await assert.rejects(player({appId:'1'},'c',async()=>Response.json({result:0,data:replies.shift()}),async()=>({})),/隐藏/);
+});
+const ios={gameNickName:'TB',areaId:1,areaName:'IOS时空裂痕',intent:'qtpage://jgame/battle?scene=a'};
+const other={gameNickName:'TB',areaId:32,areaName:'IOS强袭炮手',intent:'qtpage://jgame/battle?scene=b'};
+const fake=replies=>{
+  const urls=[];
+  const transport=async(url,o)=>{ urls.push({url:new URL(url),body:o.body&&JSON.parse(o.body)}); return Response.json({result:0,data:replies.shift()}); };
+  return {urls,transport};
+};
+test('candidates rank by area first, then by how exactly the nickname matches',()=>{
+  const first=(cards,name,area)=>rankRoles(cards,name,area)[0].c;
+  assert.equal(first([other,ios],'TB','时空裂痕'),ios);
+  assert.equal(first([other,ios],'TB','ios 时空裂痕'),ios);
+  assert.equal(first([other,ios],'TB','32'),other);
+  assert.equal(first([other,ios],'TB'),other);
+  assert.equal(rankRoles([other,ios],'TB','IOS').length,2);
+  // 指定大区没有时不报错，仍返回其他大区的同名角色，排在后面。
+  assert.deepEqual(rankRoles([other],'TB','时空裂痕').map(x=>[x.c,x.inArea]),[[other,false]]);
+  const lower={...ios,gameNickName:'tb'}, app={...ios,gameNickName:'游戏名',_userName:'TB'};
+  assert.deepEqual(rankRoles([app,lower,other],'TB').map(x=>x.q),[3,2,1]);
+  assert.throws(()=>rankRoles([{...ios,gameNickName:'TB2'}],'TB'),/没有找到.*完整昵称/);
+  assert.throws(()=>rankRoles([{gameNickName:'主名片角色',areaName:'IOS屠龙勇士',_userDesc:'金铲铲昵称：旧名字'}],'旧名字'),/主名片.*主名片角色/);
+});
+test('player arguments pick exactly one lookup and nickname works without an area',async()=>{
+  await assert.rejects(player({area:'x'},'c',()=>assert.fail()),/只提供一种/);
+  await assert.rejects(player({appId:'1',nickname:'TB',area:'x'},'c',()=>assert.fail()),/只提供一种/);
+  // 两种搜索都做：金铲铲索引只有别人，本人在掌盟昵称搜索里；两个同名时按段位挑。
+  const {urls,transport}=fake([
+    {userList:[{userId:'u1'}]},{jgCard:other},
+    {userList:[{userId:'u1'},{userId:'u2',userName:'TB'}]},{jgCard:ios},
+    {nickname:'TB',area_name:'IOS强袭炮手',tier:'暂无段位'},{nickname:'TB',area_name:'IOS时空裂痕',tier:'璀璨钻石IV'},
+    {battle_list:[{specific_user_battle:{ranking:2,piece_list:[]}}]}]);
+  const out=await player({nickname:'TB'},'c',transport,async()=>({}));
+  assert.equal(urls[0].url.searchParams.get('gameId'),'jgame');
+  assert.equal(urls[0].url.searchParams.get('keyWord'),'TB');
+  assert.equal(urls[2].url.searchParams.get('gameId'),null);
+  assert.equal(urls.at(-1).body.scene,'a');
+  assert.equal(urls.length,7);
+  assert.equal(out.matchedBy,'昵称');
+  assert.equal(out.region,'IOS时空裂痕');
+  assert.deepEqual(out.otherMatches,[{nickname:'TB',region:'IOS强袭炮手',tier:'暂无段位'}]);
+  assert.match(out.note,/同名角色共 2 个/);
+});
+test('an area narrows the pick, and a missing area falls back with a label instead of an error',async()=>{
+  const inArea=fake([{userList:[{userId:'u1'},{userId:'u2'}]},{jgCard:other},{jgCard:ios},{userList:[]},
+    {nickname:'TB',area_name:'IOS时空裂痕'},{battle_list:[{specific_user_battle:{ranking:2,piece_list:[]}}]}]);
+  const out=await player({nickname:'TB',area:'时空裂痕'},'c',inArea.transport,async()=>({}));
+  assert.equal(inArea.urls[4].body.scene,'a');
+  assert.equal(out.matchedBy,'大区加昵称');
+  assert.deepEqual(out.otherMatches,[{nickname:'TB',region:'IOS强袭炮手'}]);
+  const elsewhere=fake([{userList:[{userId:'u1'}]},{jgCard:other},{userList:[]},
+    {nickname:'TB',area_name:'IOS强袭炮手'},{battle_list:[{specific_user_battle:{ranking:5,piece_list:[]}}]}]);
+  const moved=await player({nickname:'TB',area:'时空裂痕'},'c',elsewhere.transport,async()=>({}));
+  assert.equal(moved.region,'IOS强袭炮手');
+  assert.match(moved.matchedBy,/「时空裂痕」没有同名角色/);
+  // 也能用掌盟/微信昵称找到游戏昵称不同的角色。
+  const app=fake([{userList:[]},{userList:[{userId:'u3',userName:'微信名'}]},
+    {jgCard:{gameNickName:'游戏名',areaId:34,areaName:'IOS屠龙勇士',intent:'qtpage://jgame/battle?scene=s3'}},
+    {nickname:'游戏名',area_name:'IOS屠龙勇士'},{battle_list:[{specific_user_battle:{ranking:2,piece_list:[]}}]}]);
+  const appOut=await player({nickname:'微信名',area:'屠龙勇士'},'c',app.transport,async()=>({}));
+  assert.equal(appOut.matchedBy,'大区加掌盟/微信昵称');
+  assert.equal(appOut.nickname,'游戏名');
+});
+test('a found role with no games says so instead of a generic failure',async()=>{
+  const replies=[{userList:[{userId:'u',userAppNum:'1'}]},{jgCard:{intent:'qtpage://jgame/battle?scene=s'}},
+    {nickname:'TB',area_name:'IOS强袭炮手'},{battle_list:[],is_hide_battle:0}];
+  await assert.rejects(player({appId:'1'},'c',async()=>Response.json({result:0,data:replies.shift()}),async()=>({})),/已找到 IOS强袭炮手「TB」.*没有返回近期对局/);
+});
+test('an empty query uses the registered default account and keeps leading zeros',async()=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'jcc-'));
+  const file=path.join(dir,'profile.json');
+  await assert.rejects(defaultAppId(file),/还没有登记默认账号/);
+  await fs.writeFile(file,JSON.stringify({defaultAppId:'00123'}));
+  assert.equal(await defaultAppId(file),'00123');
+  await fs.writeFile(file,JSON.stringify({defaultAppId:'12a'}));
+  await assert.rejects(defaultAppId(file),/格式不对/);
+  await fs.writeFile(file,JSON.stringify({defaultAppId:'00123'}));
+  const saved=process.env.JCC_PROFILE;
+  process.env.JCC_PROFILE=file;
+  try {
+    const replies=[{userList:[{userId:'u',userAppNum:'00123'}]},{jgCard:{intent:'qtpage://jgame/battle?scene=s'}},{nickname:'n'},
+      {battle_list:[{specific_user_battle:{ranking:1,piece_list:[]}}]}];
+    let searched;
+    const out=await player({},'c',async url=>{
+      searched??=new URL(url).searchParams.get('keyWord');
+      return Response.json({result:0,data:replies.shift()});
+    },async()=>({}));
+    assert.equal(searched,'00123');
+    assert.equal(out.matchedBy,'默认账号（本人）');
+  } finally {
+    if (saved===undefined) delete process.env.JCC_PROFILE; else process.env.JCC_PROFILE=saved;
+  }
 });

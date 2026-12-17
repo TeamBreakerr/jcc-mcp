@@ -2,17 +2,30 @@ import {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {z} from 'zod';
 import {status,lookup,guides,meta,notices} from './public.mjs';
-import {player,summarize} from './player.mjs';
+import {readFileSync} from 'node:fs';
+import {player,summarize,profileFile} from './player.mjs';
+import {friends,leaderboard,member} from './friends.mjs';
+import {battle} from './battle.mjs';
+import {fightLink} from './simlink.mjs';
 
 const server = new McpServer({name:'jcc-local', version:'1.0.0'});
+// 默认账号的显示名只放在本机 profile.json 的 defaultName，不进仓库。写进工具说明，模型才知道「我」指谁。
+let defaultName = '';
+try {
+  const n = JSON.parse(readFileSync(profileFile(),'utf8')).defaultName;
+  if (typeof n === 'string') defaultName = n.replace(/[\p{Cc}]/gu,'').trim().slice(0,40);
+} catch {}
+const self = defaultName ? `默认账号「${defaultName}」` : '本机登记的默认账号';
 const keyword = z.string().trim().max(70).optional();
+const who = {appId:z.string().regex(/^\d{1,24}$/).optional(),nickname:z.string().trim().min(1).max(30).optional(),
+  area:z.string().trim().min(1).max(20).optional()};
 const limit = z.number().int().min(1).max(30).optional();
 const offset = z.number().int().min(0).max(200000).optional();
 function tool(name,description,inputSchema,run,openWorldHint=true) {
   server.registerTool(name,{description,inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint}},
-    async args=>{
+    async (args,extra)=>{
       try {
-        const output = await run(args);
+        const output = await run(args,extra.signal);
         return {content:[{type:'text',text:JSON.stringify(output)}]};
       } catch (error) {
         const text = error instanceof SyntaxError ? '数据解析失败，请检查上游格式' : error.message;
@@ -30,8 +43,17 @@ tool('jcc_meta','DataJ 国服阵容统计，含样本量、前四率、登顶率
    minimum:z.number().int().nonnegative().optional(),limit},meta);
 tool('jcc_notices','腾讯金铲铲官网最近 25 条公告。先按标题关键词搜索，再传字符串 id 读取正文。offset 为正文字符位置。',
   {keyword,id:z.string().regex(/^\d+$/).optional(),offset,limit},notices);
-tool('jcc_player','实验性掌盟查询。仅在用户明确指定掌盟 ID 时查询授权会话可见的金铲铲名片与战绩。ID 必须保留前导零，不接收凭据。',
-  {appId:z.string().regex(/^\d{1,24}$/),limit},player);
+tool('jcc_player',`实验性掌盟查询，返回金铲铲段位与最近战绩。参数都不填时查${self}：用户问「我的战绩」「看看我的」或没说查谁时，直接不填参数调用，不要追问掌盟 ID 或大区。查别人时二选一：appId 为完整数字掌盟 ID，保留前导零；或 nickname，可填金铲铲昵称或掌盟/微信昵称，须是完整昵称，大小写不限。area 可选，如「IOS时空裂痕」或「时空裂痕」，不要为了它追问用户。同名角色有多个时工具会自动挑一个（先看指定大区，再看段位高低），其余列在 otherMatches，直接展示结果并顺带提一句即可，不要让用户再确认。搜不到时改用掌盟 ID。这里每局只有最终阵容；要分析某一局的过程（经济、血量、装备时间、对手）用 jcc_battle。不接收凭据。`,
+  {...who,limit},args=>player(args));
+tool('jcc_battle',`单局复盘，取一局的完整数据：每回合血量、金币、人口、输赢、对手、场上阵容与装备、伤害最高的两个棋子；装备第一次上场的时间线；选中的强化符文（含效果）、羁绊、最终阵容；同局其他 7 人的名次、符文、羁绊、阵容和血量金币人口曲线。用户要复盘、分析某局哪里有问题、问装备什么时候做的、经济或血量走势、别人怎么玩的时候用它，拿到后结合金铲铲知识直接分析。game 为倒数第几局，1 是最近一局；battleId 指定对局 ID 时优先。追问同一局时，上下文里还有这局的数据就直接用，不要重复调用；已经没有了，就用之前结果里的 game.battleId 重新取，不要用 game，因为打了新的一局后「最近一局」会变。查谁的规则同 jcc_player：不填查${self}，用户说「我」或没说查谁时直接不填。不接收凭据。`,
+  {...who,game:z.number().int().min(1).max(50).optional(),battleId:z.string().regex(/^\d{1,24}$/).optional()},args=>battle(args));
+tool('jcc_simulate',`把某一局某个回合的玩家对战导出成 TFT Fight Lab 战斗模拟器链接：双方棋子、站位、星级、装备、强化符文和人口都带上，打开就能重放这场对位，还能拖动棋子、换装备重新模拟，模拟器也会给出改站位的建议。用户想验证站位或对位、想在模拟器里试试、想知道换个摆法能不能赢时用它。round 填回合如「4-3」，不填为最后一场双方阵容都完整的对战；查谁和哪一局的规则同 jcc_battle，追问同一局时用之前结果里的 battleId。把 link 原样发给用户，并说明模拟器是英文界面、names 是中英对照、结果只是参考。不接收凭据。`,
+  {...who,game:z.number().int().min(1).max(50).optional(),battleId:z.string().regex(/^\d{1,24}$/).optional(),
+   round:z.string().regex(/^\d-\d$/).optional()},args=>fightLink(args));
+tool('jcc_friends','只读本机登记的好友名单。不会访问微信、WeGame 或掌盟，也不会把同局玩家当作好友。',{},friends,false);
+tool('jcc_leaderboard',`按掌盟可见的金铲铲段位排列本机名单或本次指定的成员，默认带上${defaultName ? `「${defaultName}」` : '本机登记的默认账号'}。limit 为每人最近对局数，其中仅统计标准排位。members 每项为 appId 或 nickname（area 可选），可附 alias 备注。不保存本次名单。没有可比较好友时不返回本人名次。`,
+  {members:z.array(member).optional(),includeSelf:z.boolean().optional(),limit},
+  (args,signal)=>leaderboard(args,undefined,signal));
 tool('jcc_review','本地分析用户提供的八人对局记录，按赛季与模式分组，计算均名、前四率和常用棋子表现。按需结合 jcc_meta 分析。',
   {matches:z.array(z.object({season:z.string().max(50),mode:z.string().max(50),rank:z.number().int().min(1).max(8),
     heroes:z.array(z.string().min(1).max(40)).max(20).optional()})).min(1).max(200)},
