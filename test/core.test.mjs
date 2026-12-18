@@ -1,10 +1,13 @@
-import test from 'node:test';
+import test,{beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
 import {selectUser,rankRoles,player,summarize,freshSession,sessionCookie,defaultAppId} from '../player.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {current,parseMeta} from '../public.mjs';
+
+// 每个用例从空的掌盟 ID 缓存开始，不受前一个用例的搜索结果影响。
+beforeEach(()=>fs.rm(process.env.JCC_IDS,{force:true}));
 
 test('only the configured mode and season may be selected',()=>{
   const config="var mode = '19'\nvar season = 'S20'\nvar channel = '11'\nvar id = 'Mode19_S20'\n'Mode19_S20':`https://example.invalid/${channel}/lineup_detail_total.json`,";
@@ -27,7 +30,7 @@ test('no credential, no network',async()=>{
 test('no visible game card stops the query',async()=>{
   const replies=[{userList:[{userId:'B',userAppNum:'00123'}]},{}];
   let calls=0;
-  await assert.rejects(player({appId:'00123'},'fixture',async()=>Response.json({result:0,data:replies[calls++]})),/未返回可见数据/);
+  await assert.rejects(player({appId:'00123'},'fixture',async()=>Response.json({result:0,data:replies[calls++]})),/没有展示金铲铲名片/);
   assert.equal(calls,2);
 });
 test('private lookup returns only selected fields, not session, UUID or scene',async()=>{
@@ -147,47 +150,101 @@ test('candidates rank by area first, then by how exactly the nickname matches',(
 test('player arguments pick exactly one lookup and nickname works without an area',async()=>{
   await assert.rejects(player({area:'x'},'c',()=>assert.fail()),/只提供一种/);
   await assert.rejects(player({appId:'1',nickname:'TB',area:'x'},'c',()=>assert.fail()),/只提供一种/);
-  // 两种搜索都做：金铲铲索引只有别人，本人在掌盟昵称搜索里；两个同名时按段位挑。
+  // 先用通用搜索；它已经找到同名角色就不再搜游戏昵称索引。两个同名时按段位挑。
   const {urls,transport}=fake([
-    {userList:[{userId:'u1'}]},{jgCard:other},
-    {userList:[{userId:'u1'},{userId:'u2',userName:'TB'}]},{jgCard:ios},
+    {userList:[{userId:'u1'},{userId:'u2',userName:'TB'}]},{jgCard:other},{jgCard:ios},
     {nickname:'TB',area_name:'IOS强袭炮手',tier:'暂无段位'},{nickname:'TB',area_name:'IOS时空裂痕',tier:'璀璨钻石IV'},
     {battle_list:[{specific_user_battle:{ranking:2,piece_list:[]}}]}]);
   const out=await player({nickname:'TB'},'c',transport,async()=>({}));
-  assert.equal(urls[0].url.searchParams.get('gameId'),'jgame');
+  assert.equal(urls[0].url.searchParams.get('gameId'),null);
   assert.equal(urls[0].url.searchParams.get('keyWord'),'TB');
-  assert.equal(urls[2].url.searchParams.get('gameId'),null);
+  assert.equal(urls.filter(u=>u.url.pathname.includes('search')).length,1);
   assert.equal(urls.at(-1).body.scene,'a');
-  assert.equal(urls.length,7);
+  assert.equal(urls.length,6);
   assert.equal(out.matchedBy,'昵称');
   assert.equal(out.region,'IOS时空裂痕');
   assert.deepEqual(out.otherMatches,[{nickname:'TB',region:'IOS强袭炮手',tier:'暂无段位'}]);
   assert.match(out.note,/同名角色共 2 个/);
+  // 通用搜索没找到同名角色时，再搜游戏昵称索引。
+  await fs.rm(process.env.JCC_IDS,{force:true});
+  const second=fake([{userList:[]},{userList:[{userId:'u1'}]},{jgCard:other},
+    {nickname:'TB',area_name:'IOS强袭炮手'},{battle_list:[{specific_user_battle:{ranking:2,piece_list:[]}}]}]);
+  assert.equal((await player({nickname:'TB'},'c',second.transport,async()=>({}))).region,'IOS强袭炮手');
+  assert.equal(second.urls[1].url.searchParams.get('gameId'),'jgame');
 });
 test('an area narrows the pick, and a missing area falls back with a label instead of an error',async()=>{
-  const inArea=fake([{userList:[{userId:'u1'},{userId:'u2'}]},{jgCard:other},{jgCard:ios},{userList:[]},
+  const inArea=fake([{userList:[{userId:'u1'},{userId:'u2'}]},{jgCard:other},{jgCard:ios},
     {nickname:'TB',area_name:'IOS时空裂痕'},{battle_list:[{specific_user_battle:{ranking:2,piece_list:[]}}]}]);
   const out=await player({nickname:'TB',area:'时空裂痕'},'c',inArea.transport,async()=>({}));
-  assert.equal(inArea.urls[4].body.scene,'a');
+  assert.equal(inArea.urls[3].body.scene,'a');
   assert.equal(out.matchedBy,'大区加昵称');
   assert.deepEqual(out.otherMatches,[{nickname:'TB',region:'IOS强袭炮手'}]);
+  await fs.rm(process.env.JCC_IDS,{force:true});
+  // 指定大区里没有：通用搜索只找到别的大区，再搜一次游戏昵称索引，仍没有就改选别的大区。
   const elsewhere=fake([{userList:[{userId:'u1'}]},{jgCard:other},{userList:[]},
     {nickname:'TB',area_name:'IOS强袭炮手'},{battle_list:[{specific_user_battle:{ranking:5,piece_list:[]}}]}]);
   const moved=await player({nickname:'TB',area:'时空裂痕'},'c',elsewhere.transport,async()=>({}));
   assert.equal(moved.region,'IOS强袭炮手');
   assert.match(moved.matchedBy,/「时空裂痕」没有同名角色/);
+  await fs.rm(process.env.JCC_IDS,{force:true});
   // 也能用掌盟/微信昵称找到游戏昵称不同的角色。
-  const app=fake([{userList:[]},{userList:[{userId:'u3',userName:'微信名'}]},
-    {jgCard:{gameNickName:'游戏名',areaId:34,areaName:'IOS屠龙勇士',intent:'qtpage://jgame/battle?scene=s3'}},
+  const app=fake([{userList:[{userId:'u3',userName:'微信名'}]},
+    {jgCard:{gameNickName:'游戏名',areaId:34,areaName:'IOS屠龙勇士',intent:'qtpage://jgame/battle?scene=s3'}},{userList:[]},
     {nickname:'游戏名',area_name:'IOS屠龙勇士'},{battle_list:[{specific_user_battle:{ranking:2,piece_list:[]}}]}]);
   const appOut=await player({nickname:'微信名',area:'屠龙勇士'},'c',app.transport,async()=>({}));
   assert.equal(appOut.matchedBy,'大区加掌盟/微信昵称');
   assert.equal(appOut.nickname,'游戏名');
 });
+test('a nickname found once is reused for 7 days without searching, and a renamed role is searched again',async()=>{
+  const route=table=>{
+    const paths=[];
+    return {paths,transport:async(url,o)=>{
+      const u=new URL(url); paths.push(u.pathname);
+      const r=table[u.pathname]; return Response.json({result:0,data:typeof r==='function'?r(o.body&&JSON.parse(o.body)):r});
+    }};
+  };
+  let name='TB';
+  const table={'/go/customize_search/search_type_keyword':{userList:[{userId:'u1',userAppNum:'0009'}]},
+    '/go/mine/card/get_list':()=>({jgCard:{...ios,gameNickName:name}}),
+    '/go/jgame/get_basic_info':()=>({nickname:name,area_name:'IOS时空裂痕',tier:'钻石I'}),
+    '/go/jgame/get_battle_list':{battle_list:[{specific_user_battle:{ranking:1,piece_list:[]}}]}};
+  const first=route(table);
+  await player({nickname:'tb'},'c',first.transport,async()=>({}));
+  assert.equal(first.paths.filter(p=>p.includes('search')).length,1);
+  const again=route(table);
+  const out=await player({nickname:'tb'},'c',again.transport,async()=>({}));
+  assert.ok(!again.paths.some(p=>p.includes('search')));
+  assert.equal(out.region,'IOS时空裂痕');
+  // 按掌盟 ID 查同一个号也不用再搜索。
+  const byId=route(table);
+  await player({appId:'0009'},'c',byId.transport,async()=>({}));
+  assert.ok(!byId.paths.some(p=>p.includes('search')));
+  name='改名了';
+  const renamed=route({...table,'/go/customize_search/search_type_keyword':{userList:[]}});
+  await assert.rejects(player({nickname:'tb'},'c',renamed.transport,async()=>({})),/没有找到昵称为「tb」/);
+  assert.ok(renamed.paths.some(p=>p.includes('search')));
+});
+test('a rate-limited search cools down for 10 minutes without hitting 掌盟 again, per kind of search',async()=>{
+  const limited={result:0,err_msg:'search limit',msg:'操作太频繁，请稍后再试'};
+  let calls=0;
+  const once=async()=>{ calls++; return Response.json(limited); };
+  await assert.rejects(player({appId:'0001'},'c',once),e=>e.code==='limited' && /约 10 分钟后再试/.test(e.message));
+  assert.equal(calls,1);
+  await assert.rejects(player({appId:'0002'},'c',once),/约 10 分钟后再试/);
+  assert.equal(calls,1);
+  // 通用搜索在冷却，按游戏的昵称搜索照常可用。
+  const {urls,transport}=fake([{userList:[{userId:'u1'}]},{jgCard:other},
+    {nickname:'TB',area_name:'IOS强袭炮手'},{battle_list:[{specific_user_battle:{ranking:2,piece_list:[]}}]}]);
+  const out=await player({nickname:'TB'},'c',transport,async()=>({}));
+  assert.equal(out.region,'IOS强袭炮手');
+  assert.equal(urls[0].url.searchParams.get('gameId'),'jgame');
+  const cache=JSON.parse(await fs.readFile(process.env.JCC_IDS,'utf8'));
+  assert.ok(cache.limits.all>Date.now() && cache.limits.all<=Date.now()+10*60000);
+});
 test('a found role with no games says so instead of a generic failure',async()=>{
   const replies=[{userList:[{userId:'u',userAppNum:'1'}]},{jgCard:{intent:'qtpage://jgame/battle?scene=s'}},
     {nickname:'TB',area_name:'IOS强袭炮手'},{battle_list:[],is_hide_battle:0}];
-  await assert.rejects(player({appId:'1'},'c',async()=>Response.json({result:0,data:replies.shift()}),async()=>({})),/已找到 IOS强袭炮手「TB」.*没有返回近期对局/);
+  await assert.rejects(player({appId:'1'},'c',async()=>Response.json({result:0,data:replies.shift()}),async()=>({})),/已找到 IOS强袭炮手「TB」.*没有返回近期金铲铲对局/);
 });
 test('an empty query uses the registered default account and keeps leading zeros',async()=>{
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'jcc-'));
@@ -213,4 +270,26 @@ test('an empty query uses the registered default account and keeps leading zeros
   } finally {
     if (saved===undefined) delete process.env.JCC_PROFILE; else process.env.JCC_PROFILE=saved;
   }
+});
+
+test('an appId is searched once, then its 掌盟 user ID comes from the local cache',async()=>{
+  const replies=()=>({'/go/customize_search/search_type_keyword':{userList:[{userId:'u7',userAppNum:'0077'}]},
+    '/go/mine/card/get_list':{jgCard:{intent:'qtpage://jgame/battle?scene=s'}},'/go/jgame/get_basic_info':{nickname:'n'},
+    '/go/jgame/get_battle_list':{battle_list:[{specific_user_battle:{ranking:1,piece_list:[]}}]}});
+  const run=async()=>{
+    const paths=[], table=replies();
+    await player({appId:'0077'},'c',async url=>{ const p=new URL(url).pathname; paths.push(p); return Response.json({result:0,data:table[p]}); },async()=>({}));
+    return paths;
+  };
+  assert.ok((await run()).some(p=>p.includes('search')));
+  assert.ok(!(await run()).some(p=>p.includes('search')));
+  assert.equal((await fs.stat(process.env.JCC_IDS)).mode&0o777,0o600);
+});
+test('the old flat ID cache keeps working after the upgrade',async()=>{
+  await fs.writeFile(process.env.JCC_IDS,JSON.stringify({'0042':'u42'}));
+  const paths=[];
+  const table={'/go/mine/card/get_list':{jgCard:{intent:'qtpage://jgame/battle?scene=s'}},'/go/jgame/get_basic_info':{nickname:'n'},
+    '/go/jgame/get_battle_list':{battle_list:[{specific_user_battle:{ranking:1,piece_list:[]}}]}};
+  await player({appId:'0042'},'c',async(url,o)=>{ const p=new URL(url).pathname; paths.push(p); if(p.endsWith('get_list')) assert.equal(JSON.parse(o.body).uuid,'u42'); return Response.json({result:0,data:table[p]}); },async()=>({}));
+  assert.ok(!paths.some(p=>p.includes('search')));
 });

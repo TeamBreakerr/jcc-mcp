@@ -3,7 +3,7 @@ import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
 import assert from 'node:assert/strict';
 const c = new Client({name:'smoke',version:'1'});
 await c.connect(new StdioClientTransport({command:process.execPath,args:['server.mjs'], env:{
-  JCC_ZM_SESSION:'/nonexistent/jcc-session.json',JCC_PROFILE:'/nonexistent/profile.json',JCC_FRIENDS:'/nonexistent/friends.json'
+  JCC_ZM_SESSION:'/nonexistent/jcc-session.json',JCC_PROFILE:'/nonexistent/profile.json',JCC_BINDINGS:'/nonexistent/bindings.json'
 }}));
 try {
   const {tools}=await c.listTools();
@@ -27,7 +27,8 @@ try {
   await query('review',{matches:[{season:'测试',mode:'排位',rank:3}]});
   const r=await c.callTool({name:'jcc_player',arguments:{appId:'000000000'}});
   assert.ok(r.isError && r.content[0].text.includes('未启用'));
-  assert.equal((await query('friends')).count,0);
-  assert.equal((await query('leaderboard',{includeSelf:false})).selfRank,null);
+  assert.equal((await query('leaderboard')).bound,0);
+  const b=await c.callTool({name:'jcc_bind',arguments:{appId:'000000000'}});
+  assert.ok(b.isError && b.content[0].text.includes('本人发起'));
   console.log(tools.length+' tools OK, no player data requested');
 } finally {await c.close()}

@@ -5,11 +5,8 @@
   "private": true,
   "scripts": {
     "start": "node server.mjs",
-    "friends": "node query.mjs friends",
     "leaderboard": "node query.mjs leaderboard",
-    "roster": "node roster.mjs",
-    "snapshot": "node snapshot.mjs",
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test --import ./test/env.mjs test/*.test.mjs",
     "smoke": "node test/live.mjs",
     "login": "node login.mjs",
     "deploy:astrbot": "sh scripts/deploy-astrbot.sh",

@@ -6,9 +6,8 @@ const [command, params = '{}'] = process.argv.slice(2);
 const client = new Client({name:'jcc-query',version:'1.0.0'});
 try {
   const entry = fileURLToPath(new URL('./server.mjs', import.meta.url));
-  const keys = ['player','battle','simulate','leaderboard'].includes(command) ? ['JCC_ZM_COOKIE','JCC_ZM_SESSION','JCC_PROFILE'] : [];
-  if (!command || ['friends','help'].includes(command)) keys.push('JCC_PROFILE');
-  if (['leaderboard','friends'].includes(command)) keys.push('JCC_FRIENDS');
+  const keys = ['player','battle','simulate','leaderboard','bind'].includes(command) ? ['JCC_ZM_COOKIE','JCC_ZM_SESSION','JCC_PROFILE','JCC_BINDINGS'] : [];
+  if (!command || command==='help') keys.push('JCC_PROFILE');
   const env = Object.fromEntries(keys.filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
   await client.connect(new StdioClientTransport({command:process.execPath,args:[entry],env}));
   const {tools}=await client.listTools();

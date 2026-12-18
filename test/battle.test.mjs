@@ -69,5 +69,5 @@ test('game picks the n-th recent game, battleId skips the list, and a short list
   await battle({appId:'1',battleId:'77'},'c',direct.transport,items);
   assert.ok(!direct.calls.some(c=>c.route==='/go/jgame/get_battle_list'));
   await assert.rejects(battle({appId:'1',game:2},'c',fake().transport,items),/只返回了最近 1 局/);
-  await assert.rejects(battle({appId:'1'},'c',fake(false).transport,items),/没有返回近期对局/);
+  await assert.rejects(battle({appId:'1'},'c',fake(false).transport,items),/没有返回近期金铲铲对局/);
 });

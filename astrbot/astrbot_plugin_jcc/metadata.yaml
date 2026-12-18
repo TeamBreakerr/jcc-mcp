@@ -1,0 +1,6 @@
+name: astrbot_plugin_jcc
+display_name: 金铲铲查询身份
+desc: 调用 jcc MCP 工具前写入真实发消息人（QQ 号）和群号，供绑定掌盟账号和查询「我的战绩」使用
+version: v0.1.0
+author: teambreaker
+astrbot_version: ">=4.30.0"

@@ -56,6 +56,20 @@ export async function equipmentNames() {
   return Object.fromEntries(Object.values(file.data).map(e => [String(e.id), e.name]));
 }
 
+// 云顶之弈（英雄联盟端游）的当前赛季资料：chess、equip、hex、race、job。英文 ID 与 Riot 资料一致。
+const tftRoot = 'https://game.gtimg.cn/images/lol/act/img/tft/js';
+export async function tftData(kind) {
+  if (!['chess','equip','hex','race','job'].includes(kind)) throw Error('未知的云顶之弈资料类型');
+  const file = await read(`${tftRoot}/${kind}.js`);
+  return {version:file.version, season:file.season, data:Array.isArray(file.data) ? file.data : Object.values(file.data)};
+}
+export async function tftEquipmentNames() {
+  const {data} = await tftData('equip');
+  const image = url => typeof url === 'string' ? url.split('/').pop().replace(/\.\w+$/,'').toLowerCase() : undefined;
+  return Object.fromEntries(data.flatMap(e => [[String(e.equipId), e.name], [String(e.TFTID), e.name], [image(e.imagePath), e.name]])
+    .filter(([k]) => k && k !== 'undefined'));
+}
+
 export async function lookup({ kind, keyword = '', limit = 10, offset = 0 }) {
   const v = await version();
   const file = await catalog(v, kind);
